@@ -10,6 +10,10 @@
 #include <fstream>   // for std::ifstream
 #include <string>    // for std::string, std::getline
 #include <algorithm> // for std::clamp
+#define IMGUI_APPEARANCE_OPENGL3
+#include "appearance.h"
+
+static FontManager fontManager(nameFont, nameFontSize);
 
 HDC g_HDC;
 HWND g_hwnd = NULL;
@@ -403,6 +407,7 @@ void ExitDLL()
 
 void Shutdown()
 {
+    fontManager.SaveConfiguration();
     // Godmode & One Hit Kill hook
     DWORD module_address0 = moduleBase + 0x90F85;
     setmemory_safe((void*)module_address0, (BYTE*)"\x88\x1C\x08\x8D\x4F\x04", 6);
@@ -475,118 +480,6 @@ void PlayToggleSound(bool toggle)
         PlaySoundA(MAKEINTRESOURCEA(102), HModule, SND_RESOURCE | SND_ASYNC);
     else
         PlaySoundA(MAKEINTRESOURCEA(101), HModule, SND_RESOURCE | SND_ASYNC);
-}
-
-class FontManager {
-public:
-    FontManager() noexcept;
-    void LoadFont(ImGuiIO& io) noexcept;
-    void UpdateFont(ImGuiIO& io) noexcept;
-    void FontCombo() noexcept;
-    float GetCurrentFontSize() const noexcept;
-
-private:
-    int selected_index{};
-    bool font_needs_update{ false };
-
-    float GetFontSizeFromIndex(int index) const noexcept;
-    void SaveFontSetting(int index) const;  // save font index to .txt file
-    int LoadFontSetting() const;  // load from .txt file containing font index
-};
-
-static FontManager fontManager;
-
-FontManager::FontManager() noexcept {
-    selected_index = LoadFontSetting();
-}
-
-float FontManager::GetFontSizeFromIndex(int index) const noexcept {
-    switch (index)
-    {
-    case 0: return 15.0f;
-    case 1: return 25.0f;
-    case 2: return 35.0f;
-    case 3: return 45.0f;
-    case 4: return 55.0f;
-    default: return 35.0f;
-    }
-}
-
-float FontManager::GetCurrentFontSize() const noexcept {
-    return GetFontSizeFromIndex(selected_index);
-}
-
-void FontManager::SaveFontSetting(int index) const {
-    std::ofstream file("imgui_config.txt");
-    file << "FontIndex=" << index << "\n";
-}
-
-int FontManager::LoadFontSetting() const {
-    std::ifstream file("imgui_config.txt");
-    std::string line;
-    int index = 2;
-
-    while (std::getline(file, line)) {
-        if (line.find("FontIndex=") != std::string::npos) {
-            index = std::stoi(line.substr(line.find('=') + 1));
-            return std::clamp(index, 0, 4);
-        }
-    }
-    return 2;
-}
-
-void FontManager::LoadFont(ImGuiIO& io) noexcept {
-    float initial_font_size = GetFontSizeFromIndex(selected_index);
-
-    ImFontConfig font_cfg;
-    font_cfg.FontDataOwnedByAtlas = false;
-
-    if (!io.Fonts->AddFontFromMemoryTTF(
-        nameFont,
-        nameFontSize,
-        initial_font_size,
-        &font_cfg)) {
-        io.Fonts->AddFontDefault();  // fallback to default font if chosen memory font fails
-    }
-}
-
-void FontManager::UpdateFont(ImGuiIO& io) noexcept {
-    if (!font_needs_update) return;
-
-    ImGui_ImplOpenGL3_DestroyFontsTexture();
-    io.Fonts->Clear();
-
-    float size = GetFontSizeFromIndex(selected_index);
-
-    ImFontConfig font_cfg;
-    font_cfg.FontDataOwnedByAtlas = false;
-
-    if (!io.Fonts->AddFontFromMemoryTTF(
-        nameFont,
-        nameFontSize,
-        size,
-        &font_cfg)) {
-        io.Fonts->AddFontDefault();  // fallback
-    }
-
-    ImGui_ImplOpenGL3_CreateFontsTexture();
-    font_needs_update = false;
-}
-
-void FontManager::FontCombo() noexcept {
-    static const char* items[] = { "x1", "x2", "x3", "x4", "x5" };
-
-    float current_font_size = GetFontSizeFromIndex(selected_index);
-    float scale = current_font_size / 35.0f;
-
-    ImGui::SetNextItemWidth(200.0f * scale);
-
-    if (ImGui::Combo("Select a font size", &selected_index, items, IM_ARRAYSIZE(items))) {
-        SaveFontSetting(selected_index);
-        font_needs_update = true;
-
-        PlaySoundA(MAKEINTRESOURCEA(102), HModule, SND_RESOURCE | SND_ASYNC);
-    }
 }
 
 void __stdcall hSwapBuffers(HDC hDC)
@@ -906,36 +799,12 @@ void __stdcall hSwapBuffers(HDC hDC)
         {
             ImGui::SetNextWindowSize(ImVec2(1000, 1000), ImGuiCond_FirstUseEver);
 
-            ImGui::PushStyleColor(ImGuiCol_Text, ImColor(222, 0, 0).Value);  // push red
-            ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImColor(255, 255, 255, 180).Value);  // push transparent grey
-            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImColor(0, 0, 0, 210).Value);  // push transparent black
-            ImGui::PushStyleColor(ImGuiCol_ResizeGrip, ImColor(133, 0, 0, 180).Value);  // push red
-            ImGui::PushStyleColor(ImGuiCol_ResizeGripActive, ImColor(60, 60, 60, 180).Value);  // push darker grey)
-            ImGui::PushStyleColor(ImGuiCol_ResizeGripHovered, ImColor(90, 90, 90, 180).Value);  // push lighter grey)
+            const int appearanceStyleColorCount = fontManager.PushStyleColors();
             ImGuiStyle* style = &ImGui::GetStyle();
             style->WindowTitleAlign = ImVec2(0.5, 0.5);
             
             if (ImGui::Begin("Chrono Trigger (ImGui Trainer)", NULL, ImGuiWindowFlags_NoCollapse))
             {
-                ImGui::PopStyleColor(6);
-                ImGui::PushStyleColor(ImGuiCol_Text, ImColor(255, 255, 255).Value);  // push white
-                ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, ImColor(133, 0, 0).Value);  // push red
-                ImGui::PushStyleColor(ImGuiCol_CheckMark, ImColor(222, 0, 0).Value);  // push red
-                ImGui::PushStyleColor(ImGuiCol_FrameBg, ImColor(80, 80, 80, 170).Value);  // push darker grey
-                ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImColor(40, 40, 40).Value);  // push darker grey
-                ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImColor(100, 100, 100).Value);  // push light grey
-                ImGui::PushStyleColor(ImGuiCol_NavWindowingDimBg, ImColor(255, 255, 255, 170).Value);  // push white grey
-                ImGui::PushStyleColor(ImGuiCol_SliderGrab, ImColor(133, 0, 0, 220).Value);  // push darker red
-                ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImColor(133, 0, 0, 255).Value);  // push red
-                ImGui::PushStyleColor(ImGuiCol_Tab, ImColor(70, 70, 70, 200).Value);  // push grey
-                ImGui::PushStyleColor(ImGuiCol_TabActive, ImColor(200, 0, 0, 180).Value);  // push red
-                ImGui::PushStyleColor(ImGuiCol_TabHovered, ImColor(133, 0, 0, 130).Value);  // push dark red
-                ImGui::PushStyleColor(ImGuiCol_Button, ImColor(60, 60, 60, 200).Value);  // push dark grey
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImColor(200, 0, 0, 180).Value);  // push brighter red
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImColor(90, 90, 90).Value);  // push lighter grey
-                ImGui::PushStyleColor(ImGuiCol_Header, ImColor(46, 46, 46, 200).Value);  // push grey
-                ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImColor(200, 0, 0, 180).Value);  // push red
-                ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImColor(133, 0, 0, 130).Value);  // push dark red
 
                 float defaultHeight = ImGui::GetFrameHeight();
                 float scale = fontManager.GetCurrentFontSize() / 35.0f;
@@ -1131,14 +1000,20 @@ void __stdcall hSwapBuffers(HDC hDC)
                         }
                         
                         ImGui::NewLine();
-                        fontManager.FontCombo();
 
                         ImGui::EndTabItem();
                     }
                     
+                    if (ImGui::BeginTabItem("Misc"))
+                    {
+                        fontManager.FontCombo(HModule);
+                        fontManager.ColorControls(HModule);
+                        ImGui::EndTabItem();
+                    }
+
                     ImGui::EndTabBar();
                 }
-                ImGui::PopStyleColor(18);
+                ImGui::PopStyleColor(appearanceStyleColorCount);
                 ImGui::End();
             }
         }
