@@ -23,7 +23,7 @@ HMODULE HModule = NULL;
 
 bool Init_ImGUI = false;
 bool Detach_ImGui = false;
-bool IsMenuOpen = true;
+bool IsMenuOpen = false;
 LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 WNDPROC oWndProc = 0;
 typedef void(__stdcall* SwapBuffers_t) (HDC hDC);
@@ -805,6 +805,7 @@ void __stdcall hSwapBuffers(HDC hDC)
             
             if (ImGui::Begin("Chrono Trigger (ImGui Trainer)", NULL, ImGuiWindowFlags_NoCollapse))
             {
+                fontManager.PushContentTextColor();
 
                 float defaultHeight = ImGui::GetFrameHeight();
                 float scale = fontManager.GetCurrentFontSize() / 35.0f;
@@ -1013,6 +1014,7 @@ void __stdcall hSwapBuffers(HDC hDC)
 
                     ImGui::EndTabBar();
                 }
+                ImGui::PopStyleColor();
                 ImGui::PopStyleColor(appearanceStyleColorCount);
                 ImGui::End();
             }

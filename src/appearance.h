@@ -88,12 +88,12 @@ public:
             PlaySoundA(MAKEINTRESOURCEA(102), dllHandle, SND_RESOURCE | SND_ASYNC);
         }
         if (ImGui::Button("Restore Original Color Scheme", ImVec2(width * 2.0f + spacing, 0.0f))) {
-accentColor = originalAccentColor;
-textColor = originalTextColor;
-darkNeutralColor = originalDarkNeutralColor;
-hoverNeutralColor = originalHoverNeutralColor;
-windowBackgroundColor = originalWindowBackgroundColor;
-menuTransparency = originalMenuTransparency;
+            accentColor = originalAccentColor;
+            textColor = originalTextColor;
+            darkNeutralColor = originalDarkNeutralColor;
+            hoverNeutralColor = originalHoverNeutralColor;
+            windowBackgroundColor = originalWindowBackgroundColor;
+            menuTransparency = originalMenuTransparency;
             saveSettings = true;
             PlaySoundA(MAKEINTRESOURCEA(102), dllHandle, SND_RESOURCE | SND_ASYNC);
         }
@@ -106,10 +106,15 @@ menuTransparency = originalMenuTransparency;
     float GetCurrentFontSize() const noexcept { return GetFontSizeFromIndex(selectedIndex); }
     float GetScale() const noexcept { return GetCurrentFontSize() / 35.0f; }
 
-    int PushStyleColors() const noexcept {
+    void PushContentTextColor() const noexcept {
         ImGui::PushStyleColor(ImGuiCol_Text, textColor);
-        ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ScaledColor(textColor, 1.0f, 180.0f / 255.0f));
+    }
+
+    int PushStyleColors() const noexcept {
+        ImGui::PushStyleColor(ImGuiCol_Text, accentColor);
+        ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ScaledColor(darkNeutralColor, 1.0f, 180.0f / 255.0f));
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ScaledColor(windowBackgroundColor, 1.0f, 1.0f - menuTransparency));
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, ScaledColor(windowBackgroundColor, 1.0f, 1.0f - menuTransparency));
         ImGui::PushStyleColor(ImGuiCol_CheckMark, accentColor);
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ScaledColor(darkNeutralColor, 1.33f, 170.0f / 255.0f));
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ScaledColor(darkNeutralColor, 0.67f, 1.0f));
@@ -129,7 +134,7 @@ menuTransparency = originalMenuTransparency;
         ImGui::PushStyleColor(ImGuiCol_ResizeGrip, ScaledColor(accentColor, 0.60f, 180.0f / 255.0f));
         ImGui::PushStyleColor(ImGuiCol_ResizeGripActive, ScaledColor(darkNeutralColor, 1.0f, 180.0f / 255.0f));
         ImGui::PushStyleColor(ImGuiCol_ResizeGripHovered, ScaledColor(hoverNeutralColor, 1.0f, 180.0f / 255.0f));
-        return 22;
+        return 23;
     }
 
 private:
