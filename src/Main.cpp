@@ -1,7 +1,12 @@
+#include "TrainerLog.h"
 // Main.cpp : Defines the entry point for the DLL application.
 #include "../ext/pch.h"
 #include "../ext/imgui/imgui.h"
 #include "../ext/libmem.hpp"
+#include "../ext/MinHook/minhook.h"
+#include <GL/gl.h>
+#include <atomic>
+#pragma comment(lib, "opengl32.lib")
 #include "../ext/imgui/imgui_impl_opengl3.h"
 #include "../ext/imgui/imgui_impl_win32.h"
 #include "../ext/assets/Font.h"
@@ -23,11 +28,25 @@ HMODULE HModule = NULL;
 
 bool Init_ImGUI = false;
 bool Detach_ImGui = false;
+
+// boolean checks to avoid 0x8000 hotkeys from spamming
+bool insertLast = false;
+bool num0Last = false, num1Last = false, num2Last = false, num3Last = false, num4Last = false;
+bool num5Last = false, num6Last = false, num7Last = false, num8Last = false, num9Last = false;
+bool altNum0Last = false, altNum1Last = false, altNum2Last = false;
 bool IsMenuOpen = false;
 LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 WNDPROC oWndProc = 0;
-typedef void(__stdcall* SwapBuffers_t) (HDC hDC);
-SwapBuffers_t oSwapBuffers;
+typedef BOOL(WINAPI* SwapBuffers_t)(HDC hDC);
+SwapBuffers_t oSwapBuffers = nullptr;
+static LPVOID swapBuffersTarget = nullptr;
+static std::atomic_uint activeSwapCallbacks{ 0 };
+
+struct SwapCallbackScope
+{
+    SwapCallbackScope() { activeSwapCallbacks.fetch_add(1); }
+    ~SwapCallbackScope() { activeSwapCallbacks.fetch_sub(1); }
+};
 
 //bool cheat_Flag{};
 
@@ -88,7 +107,7 @@ bool Hook(void* hookAddress, void* functiona, int len)
     }
 
     DWORD protection;
-    VirtualProtect(hookAddress, len, PAGE_EXECUTE_READWRITE, &protection);
+    TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect(hookAddress, len, PAGE_EXECUTE_READWRITE, &protection));
 
     memset(hookAddress, 0x90, len);
 
@@ -98,7 +117,7 @@ bool Hook(void* hookAddress, void* functiona, int len)
     *(DWORD*)((DWORD)hookAddress + 1) = relativeAddress;
 
     DWORD temp;
-    VirtualProtect(hookAddress, len, protection, &temp);
+    TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect(hookAddress, len, protection, &temp));
 
     return true;
 }
@@ -106,12 +125,12 @@ bool Hook(void* hookAddress, void* functiona, int len)
 void setmemory_safe(void* AddressHere, void* value, int Length)
 {
     DWORD Protector;
-    VirtualProtect((LPVOID)AddressHere, Length, PAGE_EXECUTE_READWRITE, &Protector);
+    TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect((LPVOID)AddressHere, Length, PAGE_EXECUTE_READWRITE, &Protector));
 
     memcpy(AddressHere, value, Length);
     DWORD Temporary;
 
-    VirtualProtect((LPVOID)AddressHere, Length, Protector, &Temporary);
+    TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect((LPVOID)AddressHere, Length, Protector, &Temporary));
 }
 
 namespace mem
@@ -385,28 +404,33 @@ void Alter_GameSpeed()
     DWORD old_protect = 0;
     DWORD temp_protect = 0;
 
-    VirtualProtect((LPVOID)((libcocos_base + 0x49C368)), 4, PAGE_READWRITE, &old_protect);
+    TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect((LPVOID)((libcocos_base + 0x49C368)), 4, PAGE_READWRITE, &old_protect));
     *(float*)(libcocos_base + 0x49C368) = 1000000.0f * (1.0f / gamespeed_value);
-    VirtualProtect((LPVOID)((libcocos_base + 0x49C368)), 4, old_protect, &temp_protect);
+    TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect((LPVOID)((libcocos_base + 0x49C368)), 4, old_protect, &temp_protect));
 }
 
 void Default_GameSpeed()
 {
     DWORD old_protect = 0;
     DWORD temp_protect = 0;
-    VirtualProtect((LPVOID)((libcocos_base + 0x49C368)), 4, PAGE_READWRITE, &old_protect);
+    TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect((LPVOID)((libcocos_base + 0x49C368)), 4, PAGE_READWRITE, &old_protect));
     *(float*)(libcocos_base + 0x49C368) = 1000000.0f;  // Default Game Speed value
-    VirtualProtect((LPVOID)((libcocos_base + 0x49C368)), 4, old_protect, &temp_protect);
+    TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect((LPVOID)((libcocos_base + 0x49C368)), 4, old_protect, &temp_protect));
 }
 
 void ExitDLL()
 {
     Sleep(1000);
+    while (activeSwapCallbacks.load() != 0) Sleep(10);
+    TRAINER_LOG_STATUS("MH_Uninitialize", MH_Uninitialize());
+    TrainerLog::Close();
     FreeLibraryAndExitThread(HModule, 0);
 }
 
 void Shutdown()
 {
+    TrainerLog::Write("Shutdown requested; restoring trainer hooks and rendering state.");
+    TrainerLog::Flush();
     fontManager.SaveConfiguration();
     // Godmode & One Hit Kill hook
     DWORD module_address0 = moduleBase + 0x90F85;
@@ -448,9 +472,11 @@ void Shutdown()
         ImGui::DestroyContext();
     }
 
-    SetWindowLongPtr(g_hwnd, GWLP_WNDPROC, (LONG_PTR)oWndProc);
-    mem::in::detour_restore((mem::voidptr_t)GetProcAddress(GetModuleHandle(L"GDI32.dll"),
-        "SwapBuffers"), (mem::byte_t*)oSwapBuffers, 7);
+    if (g_hwnd && oWndProc)
+        TRAINER_LOG_WIN32("SetWindowLongPtr", SetWindowLongPtr(g_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(oWndProc)));
+    TRAINER_LOG_STATUS("MH_DisableHook", MH_DisableHook(swapBuffersTarget));
+    // The active callback still needs its trampoline to forward this last frame.
+    // ExitDLL waits for active callbacks before releasing MinHook.
     CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)ExitDLL, NULL, 0, NULL);
 }
 
@@ -482,12 +508,26 @@ void PlayToggleSound(bool toggle)
         PlaySoundA(MAKEINTRESOURCEA(101), HModule, SND_RESOURCE | SND_ASYNC);
 }
 
-void __stdcall hSwapBuffers(HDC hDC)
+BOOL WINAPI hSwapBuffers(HDC hDC)
 {
+    SwapCallbackScope callbackScope;
+    TrainerLog::Callback();
+    // Only initialize from a real OpenGL frame owned by this game process.
+    HWND frameWindow = WindowFromDC(hDC);
+    DWORD windowProcess = 0;
+    if (frameWindow) GetWindowThreadProcessId(frameWindow, &windowProcess);
+    if (!wglGetCurrentContext() || !IsWindow(frameWindow) || windowProcess != GetCurrentProcessId())
+    {
+        TRAINER_LOG_BOOL("OpenGL callback has valid context and owned window", false);
+        return TRAINER_LOG_WIN32("Original SwapBuffers", oSwapBuffers(hDC));
+    }
+
     g_HDC = hDC;
 
     if (!Init_ImGUI)
     {
+        g_hwnd = frameWindow;
+        TrainerLog::Window(g_hwnd);
         ImGui::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
         fontManager.LoadFont(io);
@@ -497,35 +537,80 @@ void __stdcall hSwapBuffers(HDC hDC)
 
         ImGui::StyleColorsDark();
 
-        ImGui_ImplWin32_InitForOpenGL(g_hwnd);
-        ImGui_ImplOpenGL3_Init();
+        if (!TRAINER_LOG_BOOL("ImGui_ImplWin32_InitForOpenGL", ImGui_ImplWin32_InitForOpenGL(g_hwnd)))
+        {
+            ImGui::DestroyContext();
+            return TRAINER_LOG_WIN32("Original SwapBuffers", oSwapBuffers(hDC));
+        }
+        if (!TRAINER_LOG_BOOL("ImGui_ImplOpenGL3_Init", ImGui_ImplOpenGL3_Init()))
+        {
+            ImGui_ImplWin32_Shutdown();
+            ImGui::DestroyContext();
+            return TRAINER_LOG_WIN32("Original SwapBuffers", oSwapBuffers(hDC));
+        }
+        SetLastError(0);
+        oWndProc = reinterpret_cast<WNDPROC>(TRAINER_LOG_WIN32("SetWindowLongPtr", SetWindowLongPtr(g_hwnd, GWLP_WNDPROC,
+            reinterpret_cast<LONG_PTR>(WndProc))));
+        if (!oWndProc)
+        {
+            ImGui_ImplOpenGL3_Shutdown();
+            ImGui_ImplWin32_Shutdown();
+            ImGui::DestroyContext();
+            return TRAINER_LOG_WIN32("Original SwapBuffers", oSwapBuffers(hDC));
+        }
 
         Init_ImGUI = true;
     }
 
-    if (GetAsyncKeyState(VK_INSERT) & 1)
-    {
-        IsMenuOpen = !IsMenuOpen;
-    }
+    if (frameWindow != g_hwnd)
+        return TRAINER_LOG_WIN32("Original SwapBuffers", oSwapBuffers(hDC));
 
-    if (!GetAsyncKeyState(VK_MENU) & 1)
-    {
-        if (GetAsyncKeyState(VK_NUMPAD0) & 1)
-        {
-            godmode_flag = !godmode_flag;  // Godmode hotkey
-
-            PlayToggleSound(godmode_flag);
+    // Hotkeys //
+    if (GetAsyncKeyState(VK_INSERT) & 0x8000) {
+        if (!insertLast) {
+            IsMenuOpen = !IsMenuOpen;
+            TrainerLog::Menu(IsMenuOpen);
+            insertLast = true;
         }
     }
+    else {
+        insertLast = false;
+    }
 
-    if (!GetAsyncKeyState(VK_MENU) & 1)
+    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
     {
-        if (GetAsyncKeyState(VK_NUMPAD1) & 1)
-        {
-            ohk_flag = !ohk_flag;  // One Hit Kill hotkey
-            
-            PlayToggleSound(ohk_flag);
+        if (GetAsyncKeyState(VK_NUMPAD0) & 0x8000) {
+            if (!num0Last) {
+                godmode_flag = !godmode_flag;  // Godmode hotkey
+
+                PlayToggleSound(godmode_flag);
+                num0Last = true;
+            }
         }
+        else {
+            num0Last = false;
+        }
+    }
+    else {
+        num0Last = false;
+    }
+
+    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
+    {
+        if (GetAsyncKeyState(VK_NUMPAD1) & 0x8000) {
+            if (!num1Last) {
+                ohk_flag = !ohk_flag;  // One Hit Kill hotkey
+
+                PlayToggleSound(ohk_flag);
+                num1Last = true;
+            }
+        }
+        else {
+            num1Last = false;
+        }
+    }
+    else {
+        num1Last = false;
     }
 
     if (mp_flag)
@@ -541,44 +626,76 @@ void __stdcall hSwapBuffers(HDC hDC)
         }
     }
 
-    if (!GetAsyncKeyState(VK_MENU) & 1)
+    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
     {
-        if (GetAsyncKeyState(VK_NUMPAD2) & 1)
-        {
-            mp_flag = !mp_flag;  // Infinite MP hotkey
+        if (GetAsyncKeyState(VK_NUMPAD2) & 0x8000) {
+            if (!num2Last) {
+                mp_flag = !mp_flag;  // Infinite MP hotkey
 
-            PlayToggleSound(mp_flag);
+                PlayToggleSound(mp_flag);
+                num2Last = true;
+            }
+        }
+        else {
+            num2Last = false;
         }
     }
-
-    if (!GetAsyncKeyState(VK_MENU) & 1)
-    {
-        if (GetAsyncKeyState(VK_NUMPAD3) & 1)
-        {
-            items_flag = !items_flag;  // Infinite Items (inside and outside of battle) hotkey
-
-            PlayToggleSound(items_flag);
-        }
+    else {
+        num2Last = false;
     }
 
-    if (!GetAsyncKeyState(VK_MENU) & 1)
+    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
     {
-        if (GetAsyncKeyState(VK_NUMPAD4) & 1)
-        {
-            toggle3 = !toggle3;  // Fast Level Ups hotkey
+        if (GetAsyncKeyState(VK_NUMPAD3) & 0x8000) {
+            if (!num3Last) {
+                items_flag = !items_flag;  // Infinite Items (inside and outside of battle) hotkey
 
-            PlayToggleSound(toggle3);
+                PlayToggleSound(items_flag);
+                num3Last = true;
+            }
+        }
+        else {
+            num3Last = false;
         }
     }
+    else {
+        num3Last = false;
+    }
 
-    if (!GetAsyncKeyState(VK_MENU) & 1)
+    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
     {
-        if (GetAsyncKeyState(VK_NUMPAD5) & 1)
-        {
-            toggle4 = !toggle4;  // Fast TP (Tech Points) hotkey
+        if (GetAsyncKeyState(VK_NUMPAD4) & 0x8000) {
+            if (!num4Last) {
+                toggle3 = !toggle3;  // Fast Level Ups hotkey
 
-            PlayToggleSound(toggle4);
+                PlayToggleSound(toggle3);
+                num4Last = true;
+            }
         }
+        else {
+            num4Last = false;
+        }
+    }
+    else {
+        num4Last = false;
+    }
+
+    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
+    {
+        if (GetAsyncKeyState(VK_NUMPAD5) & 0x8000) {
+            if (!num5Last) {
+                toggle4 = !toggle4;  // Fast TP (Tech Points) hotkey
+
+                PlayToggleSound(toggle4);
+                num5Last = true;
+            }
+        }
+        else {
+            num5Last = false;
+        }
+    }
+    else {
+        num5Last = false;
     }
 
     if (toggle1)  // Player Can Always Attack
@@ -595,14 +712,22 @@ void __stdcall hSwapBuffers(HDC hDC)
         }
     }
 
-    if (!GetAsyncKeyState(VK_MENU) & 1)
+    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
     {
-        if (GetAsyncKeyState(VK_NUMPAD6) & 1)
-        {
-            toggle1 = !toggle1;  // Player Can Always Attack hotkey
+        if (GetAsyncKeyState(VK_NUMPAD6) & 0x8000) {
+            if (!num6Last) {
+                toggle1 = !toggle1;  // Player Can Always Attack hotkey
 
-            PlayToggleSound(toggle1);
+                PlayToggleSound(toggle1);
+                num6Last = true;
+            }
         }
+        else {
+            num6Last = false;
+        }
+    }
+    else {
+        num6Last = false;
     }
 
     if (toggle2)  // Enemy Can't Attack
@@ -654,82 +779,106 @@ void __stdcall hSwapBuffers(HDC hDC)
         }
     }
 
-    if (!GetAsyncKeyState(VK_MENU) & 1)
+    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
     {
-        if (GetAsyncKeyState(VK_NUMPAD7) & 1)
-        {
-            toggle2 = !toggle2;  // Enemy Can't Attack hotkey
-            
-            if (!toggle2)
-            {
-                DWORD enemy1_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0xC });
-                DWORD enemy2_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x10 });
-                DWORD enemy3_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x14 });
-                DWORD enemy4_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x18 });
-                DWORD enemy5_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x1C });
-                DWORD enemy6_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x20 });
-                DWORD enemy7_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x24 });
-                DWORD enemy8_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x28 });
+        if (GetAsyncKeyState(VK_NUMPAD7) & 0x8000) {
+            if (!num7Last) {
+                toggle2 = !toggle2;  // Enemy Can't Attack hotkey
 
-                if (enemy1_wait_ptr && enemy2_wait_ptr && enemy3_wait_ptr && enemy4_wait_ptr && enemy5_wait_ptr
-                    && enemy6_wait_ptr && enemy7_wait_ptr && enemy8_wait_ptr)
+                if (!toggle2)
                 {
-                    if (*(DWORD*)enemy1_wait_ptr != 255)
+                    DWORD enemy1_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0xC });
+                    DWORD enemy2_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x10 });
+                    DWORD enemy3_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x14 });
+                    DWORD enemy4_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x18 });
+                    DWORD enemy5_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x1C });
+                    DWORD enemy6_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x20 });
+                    DWORD enemy7_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x24 });
+                    DWORD enemy8_wait_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x15BA3 - 0xEF3 + 0x28 });
+
+                    if (enemy1_wait_ptr && enemy2_wait_ptr && enemy3_wait_ptr && enemy4_wait_ptr && enemy5_wait_ptr
+                        && enemy6_wait_ptr && enemy7_wait_ptr && enemy8_wait_ptr)
                     {
-                        *(DWORD*)enemy1_wait_ptr = 0;
-                    }
-                    if (*(DWORD*)enemy2_wait_ptr != 255)
-                    {
-                        *(DWORD*)enemy2_wait_ptr = 0;
-                    }
-                    if (*(DWORD*)enemy3_wait_ptr != 255)
-                    {
-                        *(DWORD*)enemy3_wait_ptr = 0;
-                    }
-                    if (*(DWORD*)enemy4_wait_ptr != 255)
-                    {
-                        *(DWORD*)enemy4_wait_ptr = 0;
-                    }
-                    if (*(DWORD*)enemy5_wait_ptr != 255)
-                    {
-                        *(DWORD*)enemy5_wait_ptr = 0;
-                    }
-                    if (*(DWORD*)enemy6_wait_ptr != 255)
-                    {
-                        *(DWORD*)enemy6_wait_ptr = 0;
-                    }
-                    if (*(DWORD*)enemy7_wait_ptr != 255)
-                    {
-                        *(DWORD*)enemy7_wait_ptr = 0;
-                    }
-                    if (*(DWORD*)enemy8_wait_ptr != 255)
-                    {
-                        *(DWORD*)enemy8_wait_ptr = 0;
+                        if (*(DWORD*)enemy1_wait_ptr != 255)
+                        {
+                            *(DWORD*)enemy1_wait_ptr = 0;
+                        }
+                        if (*(DWORD*)enemy2_wait_ptr != 255)
+                        {
+                            *(DWORD*)enemy2_wait_ptr = 0;
+                        }
+                        if (*(DWORD*)enemy3_wait_ptr != 255)
+                        {
+                            *(DWORD*)enemy3_wait_ptr = 0;
+                        }
+                        if (*(DWORD*)enemy4_wait_ptr != 255)
+                        {
+                            *(DWORD*)enemy4_wait_ptr = 0;
+                        }
+                        if (*(DWORD*)enemy5_wait_ptr != 255)
+                        {
+                            *(DWORD*)enemy5_wait_ptr = 0;
+                        }
+                        if (*(DWORD*)enemy6_wait_ptr != 255)
+                        {
+                            *(DWORD*)enemy6_wait_ptr = 0;
+                        }
+                        if (*(DWORD*)enemy7_wait_ptr != 255)
+                        {
+                            *(DWORD*)enemy7_wait_ptr = 0;
+                        }
+                        if (*(DWORD*)enemy8_wait_ptr != 255)
+                        {
+                            *(DWORD*)enemy8_wait_ptr = 0;
+                        }
                     }
                 }
+                PlayToggleSound(toggle2);
+                num7Last = true;
             }
-            PlayToggleSound(toggle2);
+        }
+        else {
+            num7Last = false;
         }
     }
-
-    if (!GetAsyncKeyState(VK_MENU) & 1)
-    {
-        if (GetAsyncKeyState(VK_NUMPAD8) & 1)
-        {
-            toggle5 = !toggle5;  // Walk Through Walls (Inside) hotkey
-
-            PlayToggleSound(toggle5);
-        }
+    else {
+        num7Last = false;
     }
 
-    if (!GetAsyncKeyState(VK_MENU) & 1)
+    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
     {
-        if (GetAsyncKeyState(VK_NUMPAD9) & 1)
-        {
-            toggle6 = !toggle6;  // Walk Through Walls (Outside) hotkey
+        if (GetAsyncKeyState(VK_NUMPAD8) & 0x8000) {
+            if (!num8Last) {
+                toggle5 = !toggle5;  // Walk Through Walls (Inside) hotkey
 
-            PlayToggleSound(toggle6);
+                PlayToggleSound(toggle5);
+                num8Last = true;
+            }
         }
+        else {
+            num8Last = false;
+        }
+    }
+    else {
+        num8Last = false;
+    }
+
+    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
+    {
+        if (GetAsyncKeyState(VK_NUMPAD9) & 0x8000) {
+            if (!num9Last) {
+                toggle6 = !toggle6;  // Walk Through Walls (Outside) hotkey
+
+                PlayToggleSound(toggle6);
+                num9Last = true;
+            }
+        }
+        else {
+            num9Last = false;
+        }
+    }
+    else {
+        num9Last = false;
     }
 
     if (toggle9)
@@ -738,17 +887,28 @@ void __stdcall hSwapBuffers(HDC hDC)
         *(int*)money_ptr = money_value;
     }
 
-    if (GetAsyncKeyState(VK_MENU) && (GetAsyncKeyState(VK_NUMPAD0) & 1))
+    if (GetAsyncKeyState(VK_MENU) & 0x8000)
     {
-        uintptr_t money_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x1A24 });
-        if (money_ptr)  // check if null ptr
-        {
-            money_value = *(int*)money_ptr;
+        if (GetAsyncKeyState(VK_NUMPAD0) & 0x8000) {
+            if (!altNum0Last) {
+                uintptr_t money_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x1A24 });
+                if (money_ptr)  // check if null ptr
+                {
+                    money_value = *(int*)money_ptr;
+                }
+
+                toggle9 = !toggle9;  // Infinite Money hotkey
+
+                PlayToggleSound(toggle9);
+                altNum0Last = true;
+            }
         }
-
-        toggle9 = !toggle9;  // Infinite Money hotkey
-
-        PlayToggleSound(toggle9);
+        else {
+            altNum0Last = false;
+        }
+    }
+    else {
+        altNum0Last = false;
     }
 
     if (toggle8)
@@ -757,24 +917,46 @@ void __stdcall hSwapBuffers(HDC hDC)
         *(int*)SilverPts_ptr = silver_points_value;
     }
 
-    if (GetAsyncKeyState(VK_MENU) && (GetAsyncKeyState(VK_NUMPAD1) & 1))
+    if (GetAsyncKeyState(VK_MENU) & 0x8000)
     {
-        uintptr_t SilverPts_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x28, 0x8D8 });
-        if (SilverPts_ptr)  // check if null ptr
-        {
-            silver_points_value = *(int*)SilverPts_ptr;
+        if (GetAsyncKeyState(VK_NUMPAD1) & 0x8000) {
+            if (!altNum1Last) {
+                uintptr_t SilverPts_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x28, 0x8D8 });
+                if (SilverPts_ptr)  // check if null ptr
+                {
+                    silver_points_value = *(int*)SilverPts_ptr;
+                }
+
+                toggle8 = !toggle8;  // Infinite Silver Points hotkey
+
+                PlayToggleSound(toggle8);
+                altNum1Last = true;
+            }
         }
-
-        toggle8 = !toggle8;  // Infinite Silver Points hotkey
-
-        PlayToggleSound(toggle8);
+        else {
+            altNum1Last = false;
+        }
+    }
+    else {
+        altNum1Last = false;
     }
 
-    if (GetAsyncKeyState(VK_MENU) && (GetAsyncKeyState(VK_NUMPAD2) & 1))
+    if (GetAsyncKeyState(VK_MENU) & 0x8000)
     {
-		toggle7 = !toggle7;  // Game Speed hotkey
-        
-        PlayToggleSound(toggle7);
+        if (GetAsyncKeyState(VK_NUMPAD2) & 0x8000) {
+            if (!altNum2Last) {
+                toggle7 = !toggle7;  // Game Speed hotkey
+
+                PlayToggleSound(toggle7);
+                altNum2Last = true;
+            }
+        }
+        else {
+            altNum2Last = false;
+        }
+    }
+    else {
+        altNum2Last = false;
     }
     
     if (toggle7)
@@ -1022,79 +1204,105 @@ void __stdcall hSwapBuffers(HDC hDC)
         ImGui::EndFrame();
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        TrainerLog::Submitted(IsMenuOpen,
+            static_cast<int>(ImGui::GetDrawData()->DisplaySize.x), static_cast<int>(ImGui::GetDrawData()->DisplaySize.y),
+            ImGui::GetDrawData()->TotalVtxCount, ImGui::GetDrawData()->TotalIdxCount);
 
         if (Detach_ImGui)
             Shutdown();
 
-        oSwapBuffers(hDC);
-        return;
+        return TRAINER_LOG_WIN32("Original SwapBuffers", oSwapBuffers(hDC));
     }
+    return TRAINER_LOG_WIN32("Original SwapBuffers", oSwapBuffers(hDC));
 }
 
-void Setup()
+DWORD WINAPI Setup(LPVOID)
 {
+    TrainerLog::WorkerSession logSession(HModule, "OpenGL");
+    // An ASI loader can start this worker before libcocos2d is loaded.
+    HMODULE cocosModule = nullptr;
+    for (int attempt = 0; attempt < 300 && !cocosModule; ++attempt)
+    {
+        cocosModule = GetModuleHandleW(L"libcocos2d.dll");
+        if (!cocosModule) Sleep(100);
+    }
+    if (!cocosModule)
+    {
+        TrainerLog::Write("Required libcocos2d module missing after startup wait.");
+        return 1;
+    }
+    libcocos_base = reinterpret_cast<DWORD>(cocosModule);
+    TrainerLog::Write("Required libcocos2d module available.");
+
+    swapBuffersTarget = reinterpret_cast<LPVOID>(GetProcAddress(GetModuleHandleW(L"gdi32.dll"), "SwapBuffers"));
+    TrainerLog::Write("GDI32 SwapBuffers export=%s", swapBuffersTarget ? "available" : "missing");
+    if (!swapBuffersTarget || TRAINER_LOG_STATUS("MH_Initialize", MH_Initialize()) != MH_OK)
+        return 1;
+    if (TRAINER_LOG_STATUS("MH_CreateHook", MH_CreateHook(swapBuffersTarget, reinterpret_cast<LPVOID>(hSwapBuffers),
+        reinterpret_cast<LPVOID*>(&oSwapBuffers))) != MH_OK)
+    {
+        TRAINER_LOG_STATUS("MH_Uninitialize", MH_Uninitialize());
+        return 1;
+    }
     // Godmode & One Hit Kill hook
     DWORD module_address0 = moduleBase + 0x90F85;
     JumpBack0 = module_address0 + 6; // Address + length
-    Hook((void*)module_address0, (void*)TestHookCode0, 6);
+    TRAINER_LOG_BOOL("Hook TestHookCode0", Hook((void*)module_address0, (void*)TestHookCode0, 6));
     
     // Infinite Items (Outside of Battle) hook
     DWORD module_address2_0 = moduleBase + 0xB6565;
     JumpBack2_0 = module_address2_0 + 5; // Address + length
-    Hook((void*)module_address2_0, (void*)TestHookCode2_0, 5);
+    TRAINER_LOG_BOOL("Hook TestHookCode2_0", Hook((void*)module_address2_0, (void*)TestHookCode2_0, 5));
     
     // Infinite Items (Battle) hook
     DWORD module_address2_1 = moduleBase + 0x4ACE3;
     JumpBack2_1 = module_address2_1 + 7; // Address + length
-    Hook((void*)module_address2_1, (void*)TestHookCode2_1, 7);
+    TRAINER_LOG_BOOL("Hook TestHookCode2_1", Hook((void*)module_address2_1, (void*)TestHookCode2_1, 7));
     
     // Fast Level-Ups hook
     DWORD module_address3 = moduleBase + 0x94E23;
     JumpBack3 = module_address3 + 10; // Address + length
-    Hook((void*)module_address3, (void*)TestHookCode3, 10);
+    TRAINER_LOG_BOOL("Hook TestHookCode3", Hook((void*)module_address3, (void*)TestHookCode3, 10));
     
     // Fast TP (Tech Points) hook
     DWORD module_address4 = moduleBase + 0xAC2A0;
     JumpBack4 = module_address4 + 7; // Address + length
-    Hook((void*)module_address4, (void*)TestHookCode4, 7);
+    TRAINER_LOG_BOOL("Hook TestHookCode4", Hook((void*)module_address4, (void*)TestHookCode4, 7));
     
     // Walk Through Walls (Inside 1) hook
     DWORD module_address5 = moduleBase + 0x1737D7;
     JumpBack5_0 = module_address5 + 6; // Address + length
-    Hook((void*)module_address5, (void*)TestHookCode5_0, 6);
+    TRAINER_LOG_BOOL("Hook TestHookCode5_0", Hook((void*)module_address5, (void*)TestHookCode5_0, 6));
     // Walk Through Walls (Inside 2) hook
     DWORD module_address6 = moduleBase + 0x178DC7;
     JumpBack5_1 = module_address6 + 6; // Address + length
-    Hook((void*)module_address6, (void*)TestHookCode5_1, 6);
+    TRAINER_LOG_BOOL("Hook TestHookCode5_1", Hook((void*)module_address6, (void*)TestHookCode5_1, 6));
 
     // Walk Through Walls (Outside) hook
     DWORD module_address7 = moduleBase + 0x266391;
     JumpBack6 = module_address7 + 6; // Address + length
-    Hook((void*)module_address7, (void*)TestHookCode6, 6);
+    TRAINER_LOG_BOOL("Hook TestHookCode6", Hook((void*)module_address7, (void*)TestHookCode6, 6));
 
-    g_hwnd = *(HWND*)((uintptr_t)GetModuleHandle(L"libcocos2d.dll") + 0x883240);
-    g_hwnd = *(HWND*)((uintptr_t)g_hwnd + 0x288);
-
-    uintptr_t addr = (uintptr_t)GetProcAddress(GetModuleHandle(L"GDI32.dll"), "SwapBuffers");
-    if (addr)
+    // Start rendering after the existing game patch setup is complete.
+    if (TRAINER_LOG_STATUS("MH_EnableHook", MH_EnableHook(swapBuffersTarget)) != MH_OK)
     {
-        oWndProc = (WNDPROC)SetWindowLongPtr(g_hwnd, GWLP_WNDPROC, (LONG_PTR)WndProc);
+        TRAINER_LOG_STATUS("MH_Uninitialize", MH_Uninitialize());
+        return 1;
+    }
 
-        oSwapBuffers = (SwapBuffers_t)mem::in::detour_trampoline((mem::voidptr_t)addr, (mem::voidptr_t)hSwapBuffers, 7);
-    }
-    else
-    {
-        MessageBox(g_hwnd, L"Failed to initialize Cheat Menu. Could not get function \"SwapBuffers\" from module \"GDI32.dll\".", L"Error", MB_ICONERROR | MB_OK);
-    }
+    TrainerLog::Ready();
 
     while (true)
     {
+        TrainerLog::Heartbeat();
         if (GetAsyncKeyState(VK_MENU) & 0x8000 && GetAsyncKeyState(VK_END) & 0x8000)
         {
             Detach_ImGui = true;
             break;
         }
+        Sleep(10);
     }
+    return 0;
 }
 
 
@@ -1108,7 +1316,8 @@ BOOL APIENTRY DllMain( HMODULE hModule,
     case DLL_PROCESS_ATTACH:
     {
         HModule = hModule;
-        CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)(Setup), NULL, 0, 0);
+        HANDLE setupThread = CreateThread(nullptr, 0, Setup, nullptr, 0, nullptr);
+        if (setupThread) CloseHandle(setupThread);
     }
     case DLL_THREAD_ATTACH:
     case DLL_THREAD_DETACH:
