@@ -1,60 +1,72 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
-<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003" ToolsVersion="4.0">
   <ItemGroup>
     <Filter Include="Source Files">
       <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
       <Extensions>cpp;c;cc;cxx;c++;cppm;ixx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
     </Filter>
     <Filter Include="Header Files">
-      <UniqueIdentifier>{93995380-89BD-4b04-88EB-625FBE52EBFB}</UniqueIdentifier>
+      <UniqueIdentifier>{93995380-89BD-4B04-88EB-625FBE52EBFB}</UniqueIdentifier>
       <Extensions>h;hh;hpp;hxx;h++;hm;inl;inc;ipp;xsd</Extensions>
     </Filter>
     <Filter Include="Resource Files">
-      <UniqueIdentifier>{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}</UniqueIdentifier>
+      <UniqueIdentifier>{67DA6AB6-F800-4C08-8B7A-83BB121AAD01}</UniqueIdentifier>
       <Extensions>rc;ico;cur;bmp;dlg;rc2;rct;bin;rgs;gif;jpg;jpeg;jpe;resx;tiff;tif;png;wav;mfcribbon-ms</Extensions>
     </Filter>
     <Filter Include="ImGui">
-      <UniqueIdentifier>{0ed18766-8d23-4fd6-a39d-318eb03ddde7}</UniqueIdentifier>
+      <UniqueIdentifier>{66881821-E9B7-4274-83FE-4C20137FA1D4}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="MinHook">
+      <UniqueIdentifier>{56F19D6C-5E2D-4215-9232-43080FAC8601}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Assets">
+      <UniqueIdentifier>{F496CFDF-EBE9-5E9D-AF66-B07E38551502}</UniqueIdentifier>
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\TrainerLog.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ext\assets\Font.h">
+      <Filter>Assets</Filter>
+    </ClInclude>
     <ClInclude Include="ext\framework.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="ext\pch.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="ext\imgui\imstb_textedit.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="ext\imgui\imstb_truetype.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="ext\imgui\imconfig.h">
-      <Filter>Header Files</Filter>
+      <Filter>ImGui</Filter>
     </ClInclude>
     <ClInclude Include="ext\imgui\imgui.h">
-      <Filter>Header Files</Filter>
+      <Filter>ImGui</Filter>
     </ClInclude>
     <ClInclude Include="ext\imgui\imgui_impl_opengl3.h">
-      <Filter>Header Files</Filter>
+      <Filter>ImGui</Filter>
     </ClInclude>
     <ClInclude Include="ext\imgui\imgui_impl_opengl3_loader.h">
-      <Filter>Header Files</Filter>
+      <Filter>ImGui</Filter>
     </ClInclude>
     <ClInclude Include="ext\imgui\imgui_impl_win32.h">
-      <Filter>Header Files</Filter>
+      <Filter>ImGui</Filter>
     </ClInclude>
     <ClInclude Include="ext\imgui\imgui_internal.h">
-      <Filter>Header Files</Filter>
+      <Filter>ImGui</Filter>
     </ClInclude>
     <ClInclude Include="ext\imgui\imstb_rectpack.h">
-      <Filter>Header Files</Filter>
+      <Filter>ImGui</Filter>
+    </ClInclude>
+    <ClInclude Include="ext\imgui\imstb_textedit.h">
+      <Filter>ImGui</Filter>
+    </ClInclude>
+    <ClInclude Include="ext\imgui\imstb_truetype.h">
+      <Filter>ImGui</Filter>
     </ClInclude>
     <ClInclude Include="ext\libmem.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="ext\assets\Font.h">
+    <ClInclude Include="ext\MinHook\minhook.h">
+      <Filter>MinHook</Filter>
+    </ClInclude>
+    <ClInclude Include="ext\pch.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="resource.h">
@@ -63,10 +75,31 @@
     <ClInclude Include="src\appearance.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\TrainerNavigation.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\TrainerInputCapture.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\Main.cpp">
       <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="ext\MinHook\buffer.c">
+      <Filter>MinHook</Filter>
+    </ClCompile>
+    <ClCompile Include="ext\MinHook\hook.c">
+      <Filter>MinHook</Filter>
+    </ClCompile>
+    <ClCompile Include="ext\MinHook\trampoline.c">
+      <Filter>MinHook</Filter>
+    </ClCompile>
+    <ClCompile Include="ext\MinHook\hde\hde32.c">
+      <Filter>MinHook</Filter>
+    </ClCompile>
+    <ClCompile Include="ext\MinHook\hde\hde64.c">
+      <Filter>MinHook</Filter>
     </ClCompile>
     <ClCompile Include="ext\imgui\imgui.cpp">
       <Filter>ImGui</Filter>
@@ -90,18 +123,18 @@
       <Filter>ImGui</Filter>
     </ClCompile>
     <ClCompile Include="ext\libmem.cpp">
-      <Filter>ImGui</Filter>
+      <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="ext\pch.cpp">
-      <Filter>Resource Files</Filter>
+      <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <Media Include="ext\assets\cheat_on.wav">
-      <Filter>Resource Files</Filter>
-    </Media>
     <Media Include="ext\assets\cheat_off.wav">
-      <Filter>Resource Files</Filter>
+      <Filter>Assets</Filter>
+    </Media>
+    <Media Include="ext\assets\cheat_on.wav">
+      <Filter>Assets</Filter>
     </Media>
   </ItemGroup>
   <ItemGroup>

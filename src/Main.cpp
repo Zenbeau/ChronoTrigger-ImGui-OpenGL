@@ -1,4 +1,5 @@
 #include "TrainerLog.h"
+#include "TrainerNavigation.h"
 // Main.cpp : Defines the entry point for the DLL application.
 #include "../ext/pch.h"
 #include "../ext/imgui/imgui.h"
@@ -422,6 +423,7 @@ void ExitDLL()
 {
     Sleep(1000);
     while (activeSwapCallbacks.load() != 0) Sleep(10);
+    TrainerInputCapture::Shutdown();
     TRAINER_LOG_STATUS("MH_Uninitialize", MH_Uninitialize());
     TrainerLog::Close();
     FreeLibraryAndExitThread(HModule, 0);
@@ -971,8 +973,15 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         fontManager.UpdateFont(io);
 
         ImGui_ImplOpenGL3_NewFrame();
+        TrainerNavigation::Configure(IsMenuOpen, g_hwnd);
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
+        if (TrainerNavigation::ShouldToggleMenu(g_hwnd))
+        {
+            IsMenuOpen = !IsMenuOpen;
+            TrainerLog::Menu(IsMenuOpen);
+        }
+        TrainerInputCapture::Update(IsMenuOpen, g_hwnd);
 
         //ImGui::GetIO().MouseDrawCursor = IsMenuOpen;
         //ImGui::GetIO().WantCaptureMouse = true; 
@@ -1241,6 +1250,7 @@ DWORD WINAPI Setup(LPVOID)
     if (TRAINER_LOG_STATUS("MH_CreateHook", MH_CreateHook(swapBuffersTarget, reinterpret_cast<LPVOID>(hSwapBuffers),
         reinterpret_cast<LPVOID*>(&oSwapBuffers))) != MH_OK)
     {
+        TrainerInputCapture::Shutdown();
         TRAINER_LOG_STATUS("MH_Uninitialize", MH_Uninitialize());
         return 1;
     }
@@ -1286,6 +1296,7 @@ DWORD WINAPI Setup(LPVOID)
     // Start rendering after the existing game patch setup is complete.
     if (TRAINER_LOG_STATUS("MH_EnableHook", MH_EnableHook(swapBuffersTarget)) != MH_OK)
     {
+        TrainerInputCapture::Shutdown();
         TRAINER_LOG_STATUS("MH_Uninitialize", MH_Uninitialize());
         return 1;
     }
@@ -1340,6 +1351,9 @@ LRESULT __stdcall WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     }
 
     ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
+    LRESULT captureResult = 0;
+    if (TrainerInputCapture::FilterWindowMessage(IsMenuOpen, hWnd, msg, wParam, lParam, captureResult))
+        return captureResult;
 
     if (IsMenuOpen)
     {

@@ -215,8 +215,20 @@
   <ItemGroup>
     <ResourceCompile Include="ChronoTrigger-ImGui-OpenGL.rc" />
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\TrainerNavigation.h" />
+    <ClInclude Include="src\TrainerInputCapture.h" />
+  </ItemGroup>
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)build\</OutDir>
+    <IntDir>$(ProjectDir)build\intermediates\</IntDir>
+  </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
     <Import Project="$(VCTargetsPath)\BuildCustomizations\masm.targets" />
   </ImportGroup>
+  <!-- Keep the DLL and refresh a same-name ASI after every successful build. -->
+  <Target Name="CopyTrainerAsi" AfterTargets="Build" Condition="'$(ConfigurationType)' == 'DynamicLibrary' and '$(TargetExt)' == '.dll'">
+    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(TargetDir)$(TargetName).asi" SkipUnchangedFiles="true" />
+  </Target>
 </Project>
