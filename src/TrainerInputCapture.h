@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdarg>
 #include "../ext/MinHook/minhook.h"
+#include "TrainerLog.h"
 #pragma comment(lib, "dxguid.lib")
 
 // Include from the menu's translation unit only. All hooks belong to this DLL,
@@ -21,6 +22,7 @@ namespace TrainerInputCapture
     namespace
     {
         static std::atomic<bool> menuOpen{ false };
+        static std::atomic<bool> shuttingDown{ false };
         static std::atomic<unsigned> callbacks{ 0 };
         static thread_local unsigned bypassDepth = 0;
         static uintptr_t trainerBegin = 0, trainerEnd = 0;
@@ -29,8 +31,6 @@ namespace TrainerInputCapture
         static RECT savedClip{};
         static bool savedClipValid = false;
         static std::atomic<LONG> frozenCursorX{ 0 }, frozenCursorY{ 0 };
-        static FILE* inputLog = nullptr;
-        static SRWLOCK logLock = SRWLOCK_INIT;
         static SRWLOCK deviceLock = SRWLOCK_INIT;
         static IDirectInputDevice8W* releasedDevices[32]{};
         static unsigned releasedDeviceCount = 0;
@@ -55,7 +55,8 @@ namespace TrainerInputCapture
         static bool ShouldBlock(const void* caller)
         {
             const uintptr_t address = reinterpret_cast<uintptr_t>(caller);
-            return menuOpen.load(std::memory_order_acquire) && !bypassDepth &&
+            return !shuttingDown.load(std::memory_order_acquire) &&
+                menuOpen.load(std::memory_order_acquire) && !bypassDepth &&
                 !(address >= trainerBegin && address < trainerEnd);
         }
 
@@ -66,9 +67,8 @@ namespace TrainerInputCapture
             va_start(args, format);
             vsnprintf(message, sizeof(message), format, args);
             va_end(args);
-            AcquireSRWLockExclusive(&logLock);
-            if (inputLog) { fprintf(inputLog, "%s\n", message); fflush(inputLog); }
-            ReleaseSRWLockExclusive(&logLock);
+            TrainerLog::Write("Input capture: %s", message);
+            TrainerLog::Flush();
             OutputDebugStringA(message);
         }
 
@@ -84,10 +84,10 @@ namespace TrainerInputCapture
             if (!target) return true; // Optional export/library is unavailable.
             if (HasTarget(target)) return true; // A/W interfaces and forwarded exports can share code.
             const MH_STATUS create = MH_CreateHook(target, detour, original);
-            if (create != MH_OK) { Log("Hook %s at %p: create failed (%d)", name, target, int(create)); return false; }
+            if (create != MH_OK) { Log("Hook %s: create failed (%d)", name, int(create)); return false; }
             targets[targetCount++] = target;
-            const MH_STATUS enable = MH_EnableHook(target);
-            Log("Hook %s at %p: %s (%d)", name, target, enable == MH_OK ? "enabled" : "enable failed", int(enable));
+            const MH_STATUS enable = MH_QueueEnableHook(target);
+            Log("Hook %s: %s (%d)", name, enable == MH_OK ? "queued" : "queue failed", int(enable));
             return enable == MH_OK;
         }
 
@@ -379,7 +379,9 @@ namespace TrainerInputCapture
 
         static void RemoveHooks()
         {
-            for (unsigned i = 0; i < targetCount; ++i) MH_DisableHook(targets[i]);
+            for (unsigned i = 0; i < targetCount; ++i) MH_QueueDisableHook(targets[i]);
+            const MH_STATUS disabled = MH_ApplyQueued();
+            Log("Disable input hook batch: %d", int(disabled));
             while (callbacks.load(std::memory_order_acquire)) Sleep(1);
             for (unsigned i = 0; i < targetCount; ++i) MH_RemoveHook(targets[i]);
             targetCount = 0;
@@ -391,7 +393,7 @@ namespace TrainerInputCapture
 
     static void EnsureInstalled(bool captureKeyboardMouse)
     {
-        if (attempted) return;
+        if (attempted || shuttingDown.load(std::memory_order_acquire)) return;
         attempted = true;
         fullCapture = captureKeyboardMouse;
         HMODULE owner = nullptr;
@@ -401,17 +403,6 @@ namespace TrainerInputCapture
         const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(owner);
         const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(trainerBegin + dos->e_lfanew);
         trainerEnd = trainerBegin + nt->OptionalHeader.SizeOfImage;
-        wchar_t logPath[32768];
-        if (GetModuleFileNameW(owner, logPath, 32768))
-        {
-            wchar_t* dot = wcsrchr(logPath, L'.');
-            if (dot) *dot = L'\0';
-            if (wcslen(logPath) + 11 < 32768)
-            {
-                wcscat_s(logPath, L".input.log");
-                _wfopen_s(&inputLog, logPath, L"a");
-            }
-        }
         const MH_STATUS status = MH_Initialize();
         if (status != MH_OK && status != MH_ERROR_ALREADY_INITIALIZED) { Log("Input capture: MinHook initialize failed (%d)", int(status)); return; }
         ownsMinHookInitialization = status == MH_OK;
@@ -430,6 +421,12 @@ namespace TrainerInputCapture
 #undef INPUT_HOOK
             ok &= InstallDirectInputHooks(owner);
         }
+        if (ok)
+        {
+            const MH_STATUS applied = MH_ApplyQueued();
+            Log("Enable input hook batch: %d", int(applied));
+            ok = applied == MH_OK;
+        }
         installed = ok;
         if (!ok)
         {
@@ -441,6 +438,7 @@ namespace TrainerInputCapture
 
     static void Update(bool open, HWND window)
     {
+        if (shuttingDown.load(std::memory_order_acquire)) open = false;
         gameWindow = window;
         if (!installed) return;
         const bool previous = menuOpen.load(std::memory_order_acquire);
@@ -476,6 +474,7 @@ namespace TrainerInputCapture
 
     static bool FilterWindowMessage(bool open, HWND window, UINT message, WPARAM wParam, LPARAM lParam, LRESULT& result)
     {
+        if (shuttingDown.load(std::memory_order_acquire)) return false;
         Update(open, window);
         if (!open) return false;
         if ((message >= WM_KEYFIRST && message <= WM_KEYLAST) || message == WM_UNICHAR ||
@@ -492,11 +491,13 @@ namespace TrainerInputCapture
 
     static void Shutdown()
     {
+        if (shuttingDown.exchange(true, std::memory_order_acq_rel)) return;
         Update(false, gameWindow);
         RemoveHooks();
+        // A callback already in flight can suspend a device after Update
+        // resumed it. Restore again after RemoveHooks drains all callbacks.
+        ResumeDevices();
         if (ownsMinHookInitialization) { MH_Uninitialize(); ownsMinHookInitialization = false; }
-        AcquireSRWLockExclusive(&logLock);
-        if (inputLog) { fclose(inputLog); inputLog = nullptr; }
-        ReleaseSRWLockExclusive(&logLock);
+        TrainerLog::Flush();
     }
 }

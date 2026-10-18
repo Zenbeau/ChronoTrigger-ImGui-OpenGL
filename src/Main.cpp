@@ -1,3 +1,6 @@
+#include "TrainerRenderGate.h"
+#define TRAINER_MENU_INPUT_IMPLEMENTATION
+#include "TrainerMenuInput.h"
 #include "TrainerLog.h"
 #include "TrainerNavigation.h"
 // Main.cpp : Defines the entry point for the DLL application.
@@ -17,6 +20,7 @@
 #include <string>    // for std::string, std::getline
 #include <algorithm> // for std::clamp
 #define IMGUI_APPEARANCE_OPENGL3
+#include "TrainerLayout.h"
 #include "appearance.h"
 
 static FontManager fontManager(nameFont, nameFontSize);
@@ -28,10 +32,12 @@ DWORD libcocos_base = (DWORD)GetModuleHandle(L"libcocos2d.dll");  // Game Speed
 HMODULE HModule = NULL;
 
 bool Init_ImGUI = false;
-bool Detach_ImGui = false;
+std::atomic<bool> Detach_ImGui{ false };
+bool disableAllHotkeys = false;
+bool blockHotkeysLast = false;
+bool deactivateHomeLast = false;
 
 // boolean checks to avoid 0x8000 hotkeys from spamming
-bool insertLast = false;
 bool num0Last = false, num1Last = false, num2Last = false, num3Last = false, num4Last = false;
 bool num5Last = false, num6Last = false, num7Last = false, num8Last = false, num9Last = false;
 bool altNum0Last = false, altNum1Last = false, altNum2Last = false;
@@ -100,38 +106,50 @@ static int silver_points_value{};
 // Game Speed
 bool toggle7{};
 
+struct SavedTrainerPatch
+{
+    void* address;
+    std::vector<BYTE> original;
+};
+static std::vector<SavedTrainerPatch> savedTrainerPatches;
+
 bool Hook(void* hookAddress, void* functiona, int len)
 {
-    if (len < 5)
-    {
-        return false;
-    }
-
+    if (len < 5) return false;
     DWORD protection;
-    TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect(hookAddress, len, PAGE_EXECUTE_READWRITE, &protection));
+    if (!TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect(hookAddress, len,
+        PAGE_EXECUTE_READWRITE, &protection))) return false;
 
+    savedTrainerPatches.push_back({ hookAddress,
+        std::vector<BYTE>(static_cast<BYTE*>(hookAddress), static_cast<BYTE*>(hookAddress) + len) });
     memset(hookAddress, 0x90, len);
-
-    DWORD relativeAddress = ((DWORD)functiona - (DWORD)hookAddress) - 5;
-
-    *(BYTE*)hookAddress = 0xE9; //Is jmp instruction in assembly
+    const DWORD relativeAddress = (DWORD)functiona - (DWORD)hookAddress - 5;
+    *(BYTE*)hookAddress = 0xE9;
     *(DWORD*)((DWORD)hookAddress + 1) = relativeAddress;
-
+    FlushInstructionCache(GetCurrentProcess(), hookAddress, len);
     DWORD temp;
     TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect(hookAddress, len, protection, &temp));
-
     return true;
 }
 
-void setmemory_safe(void* AddressHere, void* value, int Length)
+// Keep the literal restoration snapshots at each call site for reference, but
+// restore the exact bytes captured before this instance installed its patch.
+void setmemory_safe(void* address, void* /*snapshot*/, int /*snapshotLength*/)
 {
-    DWORD Protector;
-    TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect((LPVOID)AddressHere, Length, PAGE_EXECUTE_READWRITE, &Protector));
-
-    memcpy(AddressHere, value, Length);
-    DWORD Temporary;
-
-    TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect((LPVOID)AddressHere, Length, Protector, &Temporary));
+    for (const auto& patch : savedTrainerPatches)
+    {
+        if (patch.address != address) continue;
+        DWORD protection;
+        const SIZE_T length = patch.original.size();
+        if (!TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect(address, length,
+            PAGE_EXECUTE_READWRITE, &protection))) return;
+        memcpy(address, patch.original.data(), length);
+        FlushInstructionCache(GetCurrentProcess(), address, length);
+        DWORD temp;
+        TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect(address, length, protection, &temp));
+        return;
+    }
+    // A failed/uninstalled hook has no original bytes to restore.
 }
 
 namespace mem
@@ -173,7 +191,6 @@ bool Is_Enemy_Check(int index_offset)
 
     return false;
 }
-
 
 //_declspec(naked) void TestHookCode0()  // my Godmode and One Hit Kill...still don't know why it's not working
 //{
@@ -236,20 +253,20 @@ _declspec(naked) void TestHookCode0()  // Godmode and One Hit Kill_seif
         mov bx, 999
         mov [eax + ecx], bx
         lea ecx, [edi + 04]
-        jmp [JumpBack0] 
+        jmp [JumpBack0]
 
     ohk:
         push ebp //Push the copied value from EAX in the EBP register.
         call Is_Enemy_Check
         add esp, 0x4
         test al, al
-        je code2  //Changed jump label to "code2" because we want to popad before continuing. 
+        je code2  //Changed jump label to "code2" because we want to popad before continuing.
         popad  //Moved popad here because you want to restore the registers exactly as what they were before jumping to normal game code or executing instructions from original code (JumpBack0)
         mov bx,0
-        mov [eax + ecx], bx 
+        mov [eax + ecx], bx
         lea ecx, [edi + 04]
         jmp[JumpBack0]
-             
+
     code2:
         popad
     code:
@@ -273,7 +290,7 @@ _declspec(naked) void TestHookCode2_0()  // Infinite Items (Outside of Battle)
     code:
         mov [ecx],eax
         cmp dword ptr[ecx], 00
-        jmp [JumpBack2_0] 
+        jmp [JumpBack2_0]
     }
 }
 
@@ -419,10 +436,12 @@ void Default_GameSpeed()
     TRAINER_LOG_WIN32("VirtualProtect", VirtualProtect((LPVOID)((libcocos_base + 0x49C368)), 4, old_protect, &temp_protect));
 }
 
-void ExitDLL()
+DWORD WINAPI ExitDLL(LPVOID)
 {
+    // Grace period runs on this exit worker; it does not stall game rendering.
     Sleep(1000);
     while (activeSwapCallbacks.load() != 0) Sleep(10);
+    TrainerRenderGate::WaitForCalls();
     TrainerInputCapture::Shutdown();
     TRAINER_LOG_STATUS("MH_Uninitialize", MH_Uninitialize());
     TrainerLog::Close();
@@ -431,7 +450,11 @@ void ExitDLL()
 
 void Shutdown()
 {
+    TrainerMenuInput::SetReady(false);
+    IsMenuOpen = false;
+    const ULONGLONG teardownStarted = GetTickCount64();
     TrainerLog::Write("Shutdown requested; restoring trainer hooks and rendering state.");
+    TrainerInputCapture::Shutdown(); // Restore input before waiting for swap callbacks.
     TrainerLog::Flush();
     fontManager.SaveConfiguration();
     // Godmode & One Hit Kill hook
@@ -445,11 +468,11 @@ void Shutdown()
     // Infinite Items (Battle) hook
     DWORD module_address2_1 = moduleBase + 0x4ACE3;
     setmemory_safe((void*)module_address2_1, (BYTE*)"\xFF\x8C\x88\x74\xB6\x01\x00", 7);
-    
+
     // Fast Level-Ups hook
     DWORD module_address3 = moduleBase + 0x94E23;
     setmemory_safe((void*)module_address3, (BYTE*)"\x01\x42\x44\x81\x7A\x44\x7F\x96\x98\x00", 10);
-    
+
     // Fast TP (Tech Points) hook
     DWORD module_address4 = moduleBase + 0xAC2A0;
     setmemory_safe((void*)module_address4, (BYTE*)"\x89\x9C\x01\xC8\x00\x00\x00", 7);
@@ -477,17 +500,12 @@ void Shutdown()
     if (g_hwnd && oWndProc)
         TRAINER_LOG_WIN32("SetWindowLongPtr", SetWindowLongPtr(g_hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(oWndProc)));
     TRAINER_LOG_STATUS("MH_DisableHook", MH_DisableHook(swapBuffersTarget));
+    TrainerRenderGate::RetireAll();
+    TrainerLog::Write("Render-thread cleanup completed in %llums.", GetTickCount64() - teardownStarted);
     // The active callback still needs its trampoline to forward this last frame.
     // ExitDLL waits for active callbacks before releasing MinHook.
-    CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)ExitDLL, NULL, 0, NULL);
-}
-
-// to align ImGui text
-void align_text(const char* text, float width_avail, float padding = 0)
-{
-    ImVec2 size = ImGui::CalcTextSize(text);
-    ImGui::SameLine(((width_avail / 1.1f) - (size.x / 1.1f)) + padding);
-    ImGui::Text(text);
+    HANDLE exitThread = CreateThread(NULL, 0, ExitDLL, NULL, 0, NULL);
+    if (exitThread) CloseHandle(exitThread);
 }
 
 static void HelpMarker(const char* desc)
@@ -508,6 +526,33 @@ void PlayToggleSound(bool toggle)
         PlaySoundA(MAKEINTRESOURCEA(102), HModule, SND_RESOURCE | SND_ASYNC);
     else
         PlaySoundA(MAKEINTRESOURCEA(101), HModule, SND_RESOURCE | SND_ASYNC);
+}
+
+static void DeactivateAllCheats()
+{
+    // Enemy Can't Attack writes a persistent wait value. Release it exactly
+    // as the individual checkbox does, preserving the inactive-slot sentinel.
+    if (toggle2)
+    {
+        for (unsigned slot = 0; slot < 8; ++slot)
+        {
+            const uintptr_t wait = mem::FindAddress(moduleBase + 0x41B4C4,
+                { 0x15BA3 - 0xEF3 + 0xC + slot * 4 });
+            if (wait && *reinterpret_cast<DWORD*>(wait) != 255)
+                *reinterpret_cast<DWORD*>(wait) = 0;
+        }
+    }
+
+    godmode_flag = ohk_flag = mp_flag = items_flag = false;
+    toggle1 = toggle2 = toggle3 = toggle4 = toggle5 = false;
+    toggle6 = toggle7 = toggle8 = toggle9 = false;
+    Default_GameSpeed();
+}
+
+static bool CheatKeyDown(int key)
+{
+    return !disableAllHotkeys && GetForegroundWindow() == g_hwnd &&
+        (GetAsyncKeyState(key) & 0x8000) != 0;
 }
 
 BOOL WINAPI hSwapBuffers(HDC hDC)
@@ -533,7 +578,7 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         ImGui::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
         fontManager.LoadFont(io);
-        
+
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
 
@@ -551,6 +596,7 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
             return TRAINER_LOG_WIN32("Original SwapBuffers", oSwapBuffers(hDC));
         }
         SetLastError(0);
+        oWndProc = reinterpret_cast<WNDPROC>(GetWindowLongPtr(g_hwnd, GWLP_WNDPROC));
         oWndProc = reinterpret_cast<WNDPROC>(TRAINER_LOG_WIN32("SetWindowLongPtr", SetWindowLongPtr(g_hwnd, GWLP_WNDPROC,
             reinterpret_cast<LONG_PTR>(WndProc))));
         if (!oWndProc)
@@ -562,26 +608,42 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         }
 
         Init_ImGUI = true;
+        TrainerMenuInput::SetReady(true);
     }
 
     if (frameWindow != g_hwnd)
         return TRAINER_LOG_WIN32("Original SwapBuffers", oSwapBuffers(hDC));
 
     // Hotkeys //
-    if (GetAsyncKeyState(VK_INSERT) & 0x8000) {
-        if (!insertLast) {
-            IsMenuOpen = !IsMenuOpen;
-            TrainerLog::Menu(IsMenuOpen);
-            insertLast = true;
-        }
-    }
-    else {
-        insertLast = false;
+    if (TrainerMenuInput::Pressed() && GetForegroundWindow() == g_hwnd) {
+        IsMenuOpen = !IsMenuOpen;
+        TrainerLog::Menu(IsMenuOpen);
     }
 
-    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
+    const bool blockChord = GetForegroundWindow() == g_hwnd &&
+        (GetAsyncKeyState(VK_CONTROL) & 0x8000) &&
+        (GetAsyncKeyState(VK_MENU) & 0x8000) &&
+        (GetAsyncKeyState(VK_HOME) & 0x8000);
+    if (blockChord && !blockHotkeysLast)
     {
-        if (GetAsyncKeyState(VK_NUMPAD0) & 0x8000) {
+        disableAllHotkeys = !disableAllHotkeys;
+        PlayToggleSound(disableAllHotkeys);
+    }
+    blockHotkeysLast = blockChord;
+
+    const bool homeDown = (GetAsyncKeyState(VK_HOME) & 0x8000) != 0;
+    if (homeDown && !deactivateHomeLast && CheatKeyDown(VK_MENU) &&
+        !(GetAsyncKeyState(VK_CONTROL) & 0x8000))
+    {
+        DeactivateAllCheats();
+        PlayToggleSound(false);
+    }
+    // Latch Home itself so releasing Ctrl from Ctrl+Alt+Home cannot deactivate.
+    deactivateHomeLast = homeDown;
+
+    if (!(CheatKeyDown(VK_MENU)))
+    {
+        if (CheatKeyDown(VK_NUMPAD0)) {
             if (!num0Last) {
                 godmode_flag = !godmode_flag;  // Godmode hotkey
 
@@ -597,9 +659,9 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         num0Last = false;
     }
 
-    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
+    if (!(CheatKeyDown(VK_MENU)))
     {
-        if (GetAsyncKeyState(VK_NUMPAD1) & 0x8000) {
+        if (CheatKeyDown(VK_NUMPAD1)) {
             if (!num1Last) {
                 ohk_flag = !ohk_flag;  // One Hit Kill hotkey
 
@@ -628,9 +690,9 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         }
     }
 
-    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
+    if (!(CheatKeyDown(VK_MENU)))
     {
-        if (GetAsyncKeyState(VK_NUMPAD2) & 0x8000) {
+        if (CheatKeyDown(VK_NUMPAD2)) {
             if (!num2Last) {
                 mp_flag = !mp_flag;  // Infinite MP hotkey
 
@@ -646,9 +708,9 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         num2Last = false;
     }
 
-    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
+    if (!(CheatKeyDown(VK_MENU)))
     {
-        if (GetAsyncKeyState(VK_NUMPAD3) & 0x8000) {
+        if (CheatKeyDown(VK_NUMPAD3)) {
             if (!num3Last) {
                 items_flag = !items_flag;  // Infinite Items (inside and outside of battle) hotkey
 
@@ -664,9 +726,9 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         num3Last = false;
     }
 
-    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
+    if (!(CheatKeyDown(VK_MENU)))
     {
-        if (GetAsyncKeyState(VK_NUMPAD4) & 0x8000) {
+        if (CheatKeyDown(VK_NUMPAD4)) {
             if (!num4Last) {
                 toggle3 = !toggle3;  // Fast Level Ups hotkey
 
@@ -682,9 +744,9 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         num4Last = false;
     }
 
-    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
+    if (!(CheatKeyDown(VK_MENU)))
     {
-        if (GetAsyncKeyState(VK_NUMPAD5) & 0x8000) {
+        if (CheatKeyDown(VK_NUMPAD5)) {
             if (!num5Last) {
                 toggle4 = !toggle4;  // Fast TP (Tech Points) hotkey
 
@@ -714,9 +776,9 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         }
     }
 
-    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
+    if (!(CheatKeyDown(VK_MENU)))
     {
-        if (GetAsyncKeyState(VK_NUMPAD6) & 0x8000) {
+        if (CheatKeyDown(VK_NUMPAD6)) {
             if (!num6Last) {
                 toggle1 = !toggle1;  // Player Can Always Attack hotkey
 
@@ -781,9 +843,9 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         }
     }
 
-    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
+    if (!(CheatKeyDown(VK_MENU)))
     {
-        if (GetAsyncKeyState(VK_NUMPAD7) & 0x8000) {
+        if (CheatKeyDown(VK_NUMPAD7)) {
             if (!num7Last) {
                 toggle2 = !toggle2;  // Enemy Can't Attack hotkey
 
@@ -847,9 +909,9 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         num7Last = false;
     }
 
-    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
+    if (!(CheatKeyDown(VK_MENU)))
     {
-        if (GetAsyncKeyState(VK_NUMPAD8) & 0x8000) {
+        if (CheatKeyDown(VK_NUMPAD8)) {
             if (!num8Last) {
                 toggle5 = !toggle5;  // Walk Through Walls (Inside) hotkey
 
@@ -865,9 +927,9 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         num8Last = false;
     }
 
-    if (!(GetAsyncKeyState(VK_MENU) & 0x8000))
+    if (!(CheatKeyDown(VK_MENU)))
     {
-        if (GetAsyncKeyState(VK_NUMPAD9) & 0x8000) {
+        if (CheatKeyDown(VK_NUMPAD9)) {
             if (!num9Last) {
                 toggle6 = !toggle6;  // Walk Through Walls (Outside) hotkey
 
@@ -889,9 +951,9 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         *(int*)money_ptr = money_value;
     }
 
-    if (GetAsyncKeyState(VK_MENU) & 0x8000)
+    if (CheatKeyDown(VK_MENU))
     {
-        if (GetAsyncKeyState(VK_NUMPAD0) & 0x8000) {
+        if (CheatKeyDown(VK_NUMPAD0)) {
             if (!altNum0Last) {
                 uintptr_t money_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x1A24 });
                 if (money_ptr)  // check if null ptr
@@ -919,9 +981,9 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         *(int*)SilverPts_ptr = silver_points_value;
     }
 
-    if (GetAsyncKeyState(VK_MENU) & 0x8000)
+    if (CheatKeyDown(VK_MENU))
     {
-        if (GetAsyncKeyState(VK_NUMPAD1) & 0x8000) {
+        if (CheatKeyDown(VK_NUMPAD1)) {
             if (!altNum1Last) {
                 uintptr_t SilverPts_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x28, 0x8D8 });
                 if (SilverPts_ptr)  // check if null ptr
@@ -943,9 +1005,9 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         altNum1Last = false;
     }
 
-    if (GetAsyncKeyState(VK_MENU) & 0x8000)
+    if (CheatKeyDown(VK_MENU))
     {
-        if (GetAsyncKeyState(VK_NUMPAD2) & 0x8000) {
+        if (CheatKeyDown(VK_NUMPAD2)) {
             if (!altNum2Last) {
                 toggle7 = !toggle7;  // Game Speed hotkey
 
@@ -960,12 +1022,11 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
     else {
         altNum2Last = false;
     }
-    
+
     if (toggle7)
         Alter_GameSpeed();
     else
         Default_GameSpeed();
-   
 
     if (Init_ImGUI)
     {
@@ -984,8 +1045,8 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
         TrainerInputCapture::Update(IsMenuOpen, g_hwnd);
 
         //ImGui::GetIO().MouseDrawCursor = IsMenuOpen;
-        //ImGui::GetIO().WantCaptureMouse = true; 
-        
+        //ImGui::GetIO().WantCaptureMouse = true;
+
         if (IsMenuOpen)
         {
             ImGui::SetNextWindowSize(ImVec2(1000, 1000), ImGuiCond_FirstUseEver);
@@ -993,7 +1054,7 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
             const int appearanceStyleColorCount = fontManager.PushStyleColors();
             ImGuiStyle* style = &ImGui::GetStyle();
             style->WindowTitleAlign = ImVec2(0.5, 0.5);
-            
+
             if (ImGui::Begin("Chrono Trigger (ImGui Trainer)", NULL, ImGuiWindowFlags_NoCollapse))
             {
                 fontManager.PushContentTextColor();
@@ -1005,54 +1066,56 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
                 {
                     if (ImGui::BeginTabItem("Cheats"))
                     {
+                        align_text(nullptr, TextAlignment::BeginTab);
                         //ImGui::ToggleButton("Button", &cheat_Flag);
-                        
+
+                        align_text("Numpad 0");
                         if (ImGui::Checkbox("Godmode", &godmode_flag))
                         {
                             PlayToggleSound(godmode_flag);
                         }
-                        align_text("Numpad 0", ImGui::GetContentRegionAvail().x);
 
+                        align_text("Numpad 1");
                         if (ImGui::Checkbox("One Hit Kill", &ohk_flag))
                         {
                             PlayToggleSound(ohk_flag);
                         }
-                        align_text("Numpad 1", ImGui::GetContentRegionAvail().x);
 
+                        align_text("Numpad 2");
                         if (ImGui::Checkbox("Infinite MP", &mp_flag))
                         {
                             PlayToggleSound(mp_flag);
                         }
-                        align_text("Numpad 2", ImGui::GetContentRegionAvail().x);
 
+                        align_text("Numpad 3");
                         if (ImGui::Checkbox("Infinite Items", &items_flag))
                         {
                             PlayToggleSound(items_flag);
                         }
                         ImGui::SameLine();
                         HelpMarker("If using outside of battle, exit Inventory Menu and re-open it to refresh");
-                        align_text("Numpad 3", ImGui::GetContentRegionAvail().x);
 
+                        align_text("Numpad 4");
                         if (ImGui::Checkbox("Fast Level Ups", &toggle3))
                         {
                             PlayToggleSound(toggle3);
                         }
-                        align_text("Numpad 4", ImGui::GetContentRegionAvail().x);
 
+                        align_text("Numpad 5");
                         if (ImGui::Checkbox("Fast TP (Tech Points)", &toggle4))
                         {
                             PlayToggleSound(toggle4);
                         }
                         ImGui::SameLine();
                         HelpMarker("Activate then win a maximum of 2 battles for it to take effect");
-                        align_text("Numpad 5", ImGui::GetContentRegionAvail().x);
 
+                        align_text("Numpad 6");
                         if (ImGui::Checkbox("Player Can Always Attack", &toggle1))
                         {
                             PlayToggleSound(toggle1);
                         }
-                        align_text("Numpad 6", ImGui::GetContentRegionAvail().x);
 
+                        align_text("Numpad 7");
                         if (ImGui::Checkbox("Enemy Can't Attack", &toggle2))
                         {
                             if (!toggle2)
@@ -1107,21 +1170,21 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
                         }
                         ImGui::SameLine();
                         HelpMarker("If you find that the enemy (certain bosses) are taking really low damage and your attacks aren't doing much, it's probably because you had this on all the time and need to deactivate this to let an event trigger. The flow of battle should proceed normally after doing that. And you should be able to toggle this back on");
-                        align_text("Numpad 7", ImGui::GetContentRegionAvail().x);
 
+                        align_text("Numpad 8");
                         if (ImGui::Checkbox("Walk Through Walls (Inside)", &toggle5))
                         {
                             PlayToggleSound(toggle5);
                         }
-                        align_text("Numpad 8", ImGui::GetContentRegionAvail().x);
 
+                        align_text("Numpad 9");
                         if (ImGui::Checkbox("Walk Through Walls (Outside)", &toggle6))
                         {
                             PlayToggleSound(toggle6);
                         }
-                        align_text("Numpad 9", ImGui::GetContentRegionAvail().x);
 
                         DWORD money_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x1A24 });
+                        align_text("Alt+Numpad 0");
                         if (ImGui::Checkbox("Money (G)", &toggle9))
                         {
                             if (money_ptr)
@@ -1130,7 +1193,7 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
                             PlayToggleSound(toggle9);
                         }
                         ImGui::SameLine();
-                                                
+
                         if (money_ptr)
                         {
                             int step{ 10000 };
@@ -1143,11 +1206,12 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
                             //ImGui::PopID();
                             ImGui::SameLine();
                             HelpMarker("Check the box to freeze value. Exit Pause Menu and re-open it for it to refresh. Don't recommend going higher than 10,000,000");
-                            align_text("Alt + Numpad 0", ImGui::GetContentRegionAvail().x);
+
                         }
 
                         uintptr_t SilverPts_ptr = mem::FindAddress(moduleBase + 0x41B4C4, { 0x28, 0x8D8 });
 
+                        align_text("Alt+Numpad 1");
                         if (ImGui::Checkbox("Silver Points", &toggle8))
                         {
                             if (SilverPts_ptr)
@@ -1156,7 +1220,7 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
                             PlayToggleSound(toggle8);
                         }
                         ImGui::SameLine();
-                                                
+
                         if (SilverPts_ptr)
                         {
                             int step{ 5 };
@@ -1170,17 +1234,18 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
                             }
                             ImGui::SameLine();
                             HelpMarker("Check the box to freeze the value, I recommend unchecking it while not using it to avoid issues. 200 Silver Points is the max amount you can hold. Your Silver Points need to refresh after setting value here, just play the easiest mini-game you can find, win it once and that'll do it. The true value of Silver Points is only shown while you are at Leene Square. If you go to other places, say for example, inside Norstein Bekkler's Tent of Horrors, the Silver Points edit box will show a fake value, but it will show the true value again when you go back to Leene Square.");
-                            align_text("Alt + Numpad 1", ImGui::GetContentRegionAvail().x);
+
                         }
-                        
+
+                        align_text("Alt+Numpad 2");
                         if (ImGui::Checkbox("Game Speed", &toggle7))
                         {
                             PlayToggleSound(toggle7);
                         }
-                        align_text("Alt + Numpad 2", ImGui::GetContentRegionAvail().x);
-                                            
+
                         if (toggle7)
                         {
+                            align_text(nullptr, TextAlignment::BeginChildren);
                             //ImGui::PushID("MyPush2");
                             ImGui::SetNextItemWidth(400.0f * scale);
 
@@ -1189,26 +1254,40 @@ BOOL WINAPI hSwapBuffers(HDC hDC)
                             //ImGui::PopID();
                             ImGui::SameLine();
                             HelpMarker("Default Game Speed value is 1.0. Ctrl+Left Click on slider to input value. Beware that inputting a value this way can go out of bounds");
+                            align_text(nullptr, TextAlignment::EndChildren);
                         }
-                        
+
                         ImGui::NewLine();
 
+                        align_text(nullptr, TextAlignment::EndTab);
                         ImGui::EndTabItem();
                     }
-                    
+
                     if (ImGui::BeginTabItem("Misc"))
                     {
+                        align_text(nullptr, TextAlignment::BeginTab);
+                        align_text("Alt+Home");
+                        if (ImGui::Button("Deactivate all cheats"))
+                        {
+                            DeactivateAllCheats();
+                            PlayToggleSound(false);
+                        }
+                        align_text("Ctrl+Alt+Home");
+                        if (ImGui::Checkbox("Disable all hotkeys", &disableAllHotkeys))
+                            PlayToggleSound(disableAllHotkeys);
+                        ImGui::NewLine();
                         fontManager.FontCombo(HModule);
                         fontManager.ColorControls(HModule);
+                        align_text(nullptr, TextAlignment::EndTab);
                         ImGui::EndTabItem();
                     }
 
                     ImGui::EndTabBar();
                 }
                 ImGui::PopStyleColor();
-                ImGui::PopStyleColor(appearanceStyleColorCount);
-                ImGui::End();
             }
+            ImGui::End();
+            ImGui::PopStyleColor(appearanceStyleColorCount);
         }
         ImGui::EndFrame();
         ImGui::Render();
@@ -1247,7 +1326,7 @@ DWORD WINAPI Setup(LPVOID)
     TrainerLog::Write("GDI32 SwapBuffers export=%s", swapBuffersTarget ? "available" : "missing");
     if (!swapBuffersTarget || TRAINER_LOG_STATUS("MH_Initialize", MH_Initialize()) != MH_OK)
         return 1;
-    if (TRAINER_LOG_STATUS("MH_CreateHook", MH_CreateHook(swapBuffersTarget, reinterpret_cast<LPVOID>(hSwapBuffers),
+    if (TRAINER_LOG_STATUS("MH_CreateHook", MH_CreateHook(swapBuffersTarget, TrainerRenderGate::Create(swapBuffersTarget, reinterpret_cast<void*>(hSwapBuffers), 1),
         reinterpret_cast<LPVOID*>(&oSwapBuffers))) != MH_OK)
     {
         TrainerInputCapture::Shutdown();
@@ -1258,27 +1337,27 @@ DWORD WINAPI Setup(LPVOID)
     DWORD module_address0 = moduleBase + 0x90F85;
     JumpBack0 = module_address0 + 6; // Address + length
     TRAINER_LOG_BOOL("Hook TestHookCode0", Hook((void*)module_address0, (void*)TestHookCode0, 6));
-    
+
     // Infinite Items (Outside of Battle) hook
     DWORD module_address2_0 = moduleBase + 0xB6565;
     JumpBack2_0 = module_address2_0 + 5; // Address + length
     TRAINER_LOG_BOOL("Hook TestHookCode2_0", Hook((void*)module_address2_0, (void*)TestHookCode2_0, 5));
-    
+
     // Infinite Items (Battle) hook
     DWORD module_address2_1 = moduleBase + 0x4ACE3;
     JumpBack2_1 = module_address2_1 + 7; // Address + length
     TRAINER_LOG_BOOL("Hook TestHookCode2_1", Hook((void*)module_address2_1, (void*)TestHookCode2_1, 7));
-    
+
     // Fast Level-Ups hook
     DWORD module_address3 = moduleBase + 0x94E23;
     JumpBack3 = module_address3 + 10; // Address + length
     TRAINER_LOG_BOOL("Hook TestHookCode3", Hook((void*)module_address3, (void*)TestHookCode3, 10));
-    
+
     // Fast TP (Tech Points) hook
     DWORD module_address4 = moduleBase + 0xAC2A0;
     JumpBack4 = module_address4 + 7; // Address + length
     TRAINER_LOG_BOOL("Hook TestHookCode4", Hook((void*)module_address4, (void*)TestHookCode4, 7));
-    
+
     // Walk Through Walls (Inside 1) hook
     DWORD module_address5 = moduleBase + 0x1737D7;
     JumpBack5_0 = module_address5 + 6; // Address + length
@@ -1292,6 +1371,9 @@ DWORD WINAPI Setup(LPVOID)
     DWORD module_address7 = moduleBase + 0x266391;
     JumpBack6 = module_address7 + 6; // Address + length
     TRAINER_LOG_BOOL("Hook TestHookCode6", Hook((void*)module_address7, (void*)TestHookCode6, 6));
+
+    // Resolve input libraries/devices on the setup worker, never the first render frame.
+    TrainerInputCapture::EnsureInstalled(true);
 
     // Start rendering after the existing game patch setup is complete.
     if (TRAINER_LOG_STATUS("MH_EnableHook", MH_EnableHook(swapBuffersTarget)) != MH_OK)
@@ -1315,7 +1397,6 @@ DWORD WINAPI Setup(LPVOID)
     }
     return 0;
 }
-
 
 BOOL APIENTRY DllMain( HMODULE hModule,
                        DWORD  ul_reason_for_call,
@@ -1342,6 +1423,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 
 LRESULT __stdcall WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    if (!TrainerMenuInput::Ready()) return oWndProc ? CallWindowProc(oWndProc, hWnd, msg, wParam, lParam) : DefWindowProc(hWnd, msg, wParam, lParam);
     if (msg == WM_KEYDOWN)
     {
         /*if (wParam == VK_INSERT)
